@@ -191,16 +191,29 @@ class InferenceThread(threading.Thread):
         self.stop_event = stop_event
         self.daemon = True
         
+    def register_with_kernel_booster(self):
+        # Lấy TID (Thread ID) của CHÍNH LUỒNG NÀY
+        tid = threading.get_ident() 
+        try:
+            with open("/proc/scheduler_booster", "w") as f:
+                f.write(str(tid))
+            print(f"[INFERENCE] Đã đăng ký TID {tid} với Kernel Booster.")
+        except Exception as e:
+            # Có thể module chưa được nạp, hoặc không có quyền
+            print(f"[INFERENCE] Cảnh báo: Không thể đăng ký với Kernel Booster: {e}")
+
     def run(self):
+        # HÀNH ĐỘNG CHÍNH: Đăng ký ngay khi bắt đầu
+        self.register_with_kernel_booster() 
+        
         print(f"[INFERENCE] Started on {config.device}")
         self.model.eval()
         
         with torch.no_grad():
             while not self.stop_event.is_set():
                 try:
-                    item = preprocess_queue.get(timeout=1)
-                    if item is None:  # Sentinel
-                        inference_queue.put(None)
+                    item = preprocess_queue.get(timeout=1) # <- Đây là lúc nó BLOCK (nghỉ)
+                    if item is None:
                         break
                     
                     batch, labels, indices = item
