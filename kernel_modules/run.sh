@@ -16,51 +16,55 @@ echo "=============================================="
 echo "BẮT ĐẦU QUÁ TRÌNH BENCHMARK VÀ GIÁM SÁT KERNEL"
 echo "=============================================="
 
-# 1. Build các module kernel (Makefile đã được cập nhật để build cả 5)
-echo "--- (1/7) Building Kernel Modules ---"
+# SỬA LỖI: Thêm 'make clean' để luôn build lại code mới nhất
+echo "--- (1/8) Cleaning up old build files ---"
+make clean > /dev/null 2>&1
+
+# 2. Build các module kernel (Makefile đã được cập nhật để build cả 5)
+echo "--- (2/8) Building Kernel Modules ---"
 make all
 if [ $? -ne 0 ]; then
     echo "LỖI: Build Kernel Modules thất bại!"
     exit 1
 fi
 
-# 2. Dọn dẹp các module cũ (nếu có)
-echo "--- (2/7) Cleaning up old modules (if any) ---"
+# 3. Dọn dẹp các module cũ (nếu có)
+echo "--- (3/8) Cleaning up old modules (if any) ---"
 # Makefile đã được cập nhật để gỡ cả 5
 make uninstall > /dev/null 2>&1
 
-# 3. Chạy script Python ở chế độ nền (background)
-echo "--- (3/7) Starting Python Benchmark in Background ---"
+# 4. Chạy script Python ở chế độ nền (background)
+echo "--- (4/8) Starting Python Benchmark in Background ---"
+# SỬA LỖI: Thêm ../ để tìm file benchmark.py ở thư mục cha
 # Sử dụng python3 -u để output không bị buffer (xuất hiện ngay lập tức)
-python3 -u benchmark.py &
+python3 -u ../benchmark.py &
 PY_PID=$!
 echo "Python script đã bắt đầu với PID: $PY_PID"
 
-# 4. Chờ một chút để Python khởi tạo (tùy chọn)
+# 5. Chờ một chút để Python khởi tạo (tùy chọn)
 sleep 2
 
-# 5. Nạp (load) các module kernel với PID chính xác
-echo "--- (4/7) Loading Kernel Modules with PID: $PY_PID ---"
+# 6. Nạp (load) các module kernel với PID chính xác
+echo "--- (5/8) Loading Kernel Modules with PID: $PY_PID ---"
 if ! insmod gpu_monitor.ko; then echo "Cảnh báo: Không thể nạp gpu_monitor"; fi
 if ! insmod rr_scheduler.ko; then echo "Cảnh báo: Không thể nạp rr_scheduler"; fi
 if ! insmod perf_counter.ko target_pid=$PY_PID; then echo "Cảnh báo: Không thể nạp perf_counter"; fi
 if ! insmod ram_monitor.ko target_pid=$PY_PID; then echo "Cảnh báo: Không thể nạp ram_monitor"; fi
 
-# CẬP NHẬT: Nạp module booster mới
-# (Giả sử tên file .ko của bạn là C_scheduler_booster.ko)
-if ! insmod C_scheduler_booster.ko; then echo "Cảnh báo: Không thể nạp C_scheduler_booster"; fi
+# SỬA LỖI: Sửa tên .ko cho đúng
+if ! insmod scheduler_booster.ko; then echo "Cảnh báo: Không thể nạp scheduler_booster"; fi
 
 echo "Các module đã được nạp. Kiểm tra /proc:"
 make test
 
-# 6. Đợi script Python chạy xong
-echo "--- (5/7) Monitoring... Đang đợi Python (PID: $PY_PID) chạy xong ---"
+# 7. Đợi script Python chạy xong
+echo "--- (6/8) Monitoring... Đang đợi Python (PID: $PY_PID) chạy xong ---"
 # Lệnh 'wait' sẽ tạm dừng script .sh cho đến khi PY_PID kết thúc
 wait $PY_PID
-echo "--- (6/7) Python Benchmark Finished ---"
+echo "--- (7/8) Python Benchmark Finished ---"
 
-# 7. Gỡ các module kernel (Makefile đã được cập nhật nên sẽ gỡ cả 5)
-echo "--- (7/7) Unloading Kernel Modules ---"
+# 8. Gỡ các module kernel (Makefile đã được cập nhật nên sẽ gỡ cả 5)
+echo "--- (8/8) Unloading Kernel Modules ---"
 make uninstall
 
 echo "=============================================="

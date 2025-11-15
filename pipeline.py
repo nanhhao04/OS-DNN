@@ -11,6 +11,17 @@ import yaml
 # import psutil # Không dùng psutil nữa
 import os
 import re # Thêm re để phân tích văn bản từ /proc
+import ctypes
+import subprocess
+import errno
+import ctypes
+libc = ctypes.CDLL("libc.so.6", use_errno=True)
+
+if hasattr(os, "SYS_gettid"):
+    SYS_gettid = os.SYS_gettid
+else:
+    SYS_gettid = 186  # fallback
+
 
 # ==================== KERNEL MONITOR HELPERS ====================
 # Các hàm này đọc và phân tích dữ liệu từ /proc
@@ -190,61 +201,62 @@ class InferenceThread(threading.Thread):
         self.model = model
         self.stop_event = stop_event
         self.daemon = True
-        
+
+    def get_linux_tid(self):
+    # Gọi trực tiếp syscall
+        return libc.syscall(SYS_gettid)
+
+
     def register_with_kernel_booster(self):
-        # Lấy TID (Thread ID) của CHÍNH LUỒNG NÀY
-        tid = threading.get_ident() 
+        """Đăng ký TID thật với /proc/scheduler_booster"""
+        tid = self.get_linux_tid()
+
         try:
             with open("/proc/scheduler_booster", "w") as f:
                 f.write(str(tid))
-            print(f"[INFERENCE] Đã đăng ký TID {tid} với Kernel Booster.")
+            print(f"[INFERENCE] Registered TID={tid} to Kernel Booster")
         except Exception as e:
-            # Có thể module chưa được nạp, hoặc không có quyền
-            print(f"[INFERENCE] Cảnh báo: Không thể đăng ký với Kernel Booster: {e}")
+            print(f"[INFERENCE] Warning: failed to register booster: {e}")
 
     def run(self):
-        # HÀNH ĐỘNG CHÍNH: Đăng ký ngay khi bắt đầu
-        self.register_with_kernel_booster() 
-        
+        # Đăng ký ngay khi thread thực sự chạy
+        self.register_with_kernel_booster()
+
         print(f"[INFERENCE] Started on {config.device}")
         self.model.eval()
-        
+
         with torch.no_grad():
             while not self.stop_event.is_set():
                 try:
-                    item = preprocess_queue.get(timeout=1) # <- Đây là lúc nó BLOCK (nghỉ)
+                    item = preprocess_queue.get(timeout=1)
                     if item is None:
                         break
-                    
+
                     batch, labels, indices = item
                     batch = batch.to(config.device)
-                    
+
                     start_time = time.time()
-                    
-                    # === KERNEL MONITORING ===
-                    # Thu thập số liệu từ kernel TRƯỚC khi suy luận
-                    k_metrics = get_kernel_metrics()
-                    if 'ram_rss_kb' in k_metrics:
-                        log_metric('ram_rss_kb', k_metrics['ram_rss_kb'])
-                    if 'page_faults' in k_metrics:
-                        log_metric('page_faults', k_metrics['page_faults'])
-                    if 'gpu_load_percent' in k_metrics:
-                        log_metric('gpu_load_percent', k_metrics['gpu_load_percent'])
-                    if 'gpu_temp_c' in k_metrics:
-                        log_metric('gpu_temp_c', k_metrics['gpu_temp_c'])
-                    # ===========================
-                    
+
+                    # Thu thập số liệu kernel
+                    k = get_kernel_metrics()
+                    for key in ["ram_rss_kb", "page_faults",
+                                "gpu_load_percent", "gpu_temp_c"]:
+                        if key in k:
+                            log_metric(key, k[key])
+
+                    # Inference
                     outputs = self.model(batch)
                     _, predicted = torch.max(outputs, 1)
-                    
-                    inference_time = time.time() - start_time
-                    log_metric('inference_time', inference_time)
-                    
+
+                    # Log thời gian
+                    log_metric("inference_time", time.time() - start_time)
+
                     inference_queue.put((predicted.cpu(), labels, indices))
-                    
+
                 except queue.Empty:
+                    # Không có batch mới → quay vòng
                     continue
-        
+
         print("[INFERENCE] Finished")
 
 # ==================== THREAD 4: POSTPROCESSOR ====================
@@ -292,79 +304,78 @@ class PostprocessThread(threading.Thread):
         
     def _plot_metrics(self):
         print("[POSTPROCESS] Generating plots...")
-        # Tăng số lượng biểu đồ
         fig, axes = plt.subplots(3, 2, figsize=(15, 15))
-        
-        # --- CÁC BIỂU ĐỒ NÀY LUÔN HOẠT ĐỘNG ---
 
-        # Plot 1: Processing times
-        if 'load_time' in metrics:
-            axes[0, 0].plot(metrics['load_time'], label='Load', alpha=0.7)
-            axes[0, 0].plot(metrics['preprocess_time'], label='Preprocess', alpha=0.7)
-            axes[0, 0].plot(metrics['inference_time'], label='Inference', alpha=0.7)
+        # helper to get series safely
+        L = lambda k: metrics.get(k, [])
+
+        # Plot 1: Processing times (only plot keys that exist)
+        if any(L(k) for k in ('load_time','preprocess_time','inference_time')):
+            if L('load_time'):
+                axes[0, 0].plot(L('load_time'), label='Load', alpha=0.7)
+            if L('preprocess_time'):
+                axes[0, 0].plot(L('preprocess_time'), label='Preprocess', alpha=0.7)
+            if L('inference_time'):
+                axes[0, 0].plot(L('inference_time'), label='Inference', alpha=0.7)
             axes[0, 0].set_title('Processing Time per Stage')
             axes[0, 0].set_xlabel('Sample')
             axes[0, 0].set_ylabel('Time (s)')
             axes[0, 0].legend()
             axes[0, 0].grid(True)
-        
+        else:
+            axes[0, 0].text(0.5, 0.5, 'Timing Data N/A', horizontalalignment='center', verticalalignment='center')
+
         # Plot 2: RAM Usage (từ Kernel)
-        if 'ram_rss_kb' in metrics and metrics['ram_rss_kb']:
-            axes[0, 1].plot(metrics['ram_rss_kb'])
+        if L('ram_rss_kb'):
+            axes[0, 1].plot(L('ram_rss_kb'))
             axes[0, 1].set_title('RAM Usage (RSS) During Inference (from Kernel)')
             axes[0, 1].set_xlabel('Batch')
             axes[0, 1].set_ylabel('RAM (KB)')
             axes[0, 1].grid(True)
         else:
             axes[0, 1].text(0.5, 0.5, 'RAM Data (Kernel) N/A', horizontalalignment='center', verticalalignment='center')
-        
+
         # Plot 3: Average times
         avg_times = {
-            'Load': np.mean(metrics.get('load_time', [0])),
-            'Preprocess': np.mean(metrics.get('preprocess_time', [0])),
-            'Inference': np.mean(metrics.get('inference_time', [0])),
-            'Postprocess': np.mean(metrics.get('postprocess_time', [0]))
+            'Load': float(np.mean(L('load_time'))) if L('load_time') else 0.0,
+            'Preprocess': float(np.mean(L('preprocess_time'))) if L('preprocess_time') else 0.0,
+            'Inference': float(np.mean(L('inference_time'))) if L('inference_time') else 0.0,
+            'Postprocess': float(np.mean(L('postprocess_time'))) if L('postprocess_time') else 0.0
         }
         axes[1, 0].bar(avg_times.keys(), avg_times.values())
         axes[1, 0].set_title('Average Time per Stage')
         axes[1, 0].set_ylabel('Time (s)')
         axes[1, 0].grid(True)
 
+        # Plot 4: GPU Load (từ Kernel)
+        if L('gpu_load_percent'):
+            axes[1, 1].plot(L('gpu_load_percent'))
+            axes[1, 1].set_title('GPU Load (from Kernel)')
+            axes[1, 1].set_xlabel('Batch')
+            axes[1, 1].set_ylabel('Load (%)')
+            axes[1, 1].grid(True)
+        else:
+            axes[1, 1].text(0.5, 0.5, 'GPU Load Data N/A', horizontalalignment='center', verticalalignment='center')
+
+        # Plot 5: GPU Temp (từ Kernel)
+        if L('gpu_temp_c'):
+            axes[2, 0].plot(L('gpu_temp_c'))
+            axes[2, 0].set_title('GPU Temperature (from Kernel)')
+            axes[2, 0].set_xlabel('Batch')
+            axes[2, 0].set_ylabel('Temp (°C)')
+            axes[2, 0].grid(True)
+        else:
+            axes[2, 0].text(0.5, 0.5, 'GPU Temp Data N/A', horizontalalignment='center', verticalalignment='center')
+
         # Plot 6: Page Faults (từ Kernel)
-        if 'page_faults' in metrics and metrics['page_faults']:
-            axes[2, 1].plot(metrics['page_faults'], color='purple')
+        if L('page_faults'):
+            axes[2, 1].plot(L('page_faults'))
             axes[2, 1].set_title('Page Faults (from Kernel)')
             axes[2, 1].set_xlabel('Batch')
             axes[2, 1].set_ylabel('Total Page Faults')
             axes[2, 1].grid(True)
         else:
             axes[2, 1].text(0.5, 0.5, 'Page Fault Data (Kernel) N/A', horizontalalignment='center', verticalalignment='center')
-
-        # --- CÁC BIỂU ĐỒ CHỈ HOẠT ĐỘNG KHI CÓ GPU (JETSON) ---
-        
-        # Plot 4: GPU Load (từ Kernel)
-        # SỬA Ở ĐÂY: Thêm kiểm tra `and metrics['gpu_load_percent']`
-        if 'gpu_load_percent' in metrics and metrics['gpu_load_percent']:
-            axes[1, 1].plot(metrics['gpu_load_percent'], color='red')
-            axes[1, 1].set_title('GPU Load (from Kernel)')
-            axes[1, 1].set_xlabel('Batch')
-            axes[1, 1].set_ylabel('Load (%)')
-            axes[1, 1].grid(True)
-        else:
-            # Nếu không có data (ví dụ: chạy trên VM), vẽ chữ thay thế
-            axes[1, 1].text(0.5, 0.5, 'GPU Load Data N/A', horizontalalignment='center', verticalalignment='center')
-            
-        # Plot 5: GPU Temp (từ Kernel)
-        # SỬA Ở ĐÂY: Thêm kiểm tra `and metrics['gpu_temp_c']`
-        if 'gpu_temp_c' in metrics and metrics['gpu_temp_c']:
-            axes[2, 0].plot(metrics['gpu_temp_c'], color='orange')
-            axes[2, 0].set_title('GPU Temperature (from Kernel)')
-            axes[2, 0].set_xlabel('Batch')
-            axes[2, 0].set_ylabel('Temp (°C)')
-            axes[2, 0].grid(True)
-        else:
-            # Nếu không có data, vẽ chữ thay thế
-            axes[2, 0].text(0.5, 0.5, 'GPU Temp Data N/A', horizontalalignment='center', verticalalignment='center')
 
         plt.tight_layout()
         plt.savefig('pipeline_metrics.png', dpi=300)

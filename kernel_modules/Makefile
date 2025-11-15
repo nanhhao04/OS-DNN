@@ -4,7 +4,7 @@ PID ?= 0
 
 # CẬP NHẬT: Thêm C_scheduler_booster.o vào danh sách các module cần build
 # (Tôi giả định file C của bạn tên là C_scheduler_booster.c)
-obj-m += gpu_monitor.o perf_counter.o ram_monitor.o rr_scheduler.o C_scheduler_booster.o
+obj-m += gpu_monitor.o perf_counter.o ram_monitor.o rr_scheduler.o scheduler_booster.o
 
 # .PHONY khai báo các target không phải là file
 .PHONY: all clean install uninstall status test
@@ -27,7 +27,7 @@ install: all
 	@sudo insmod ram_monitor.ko target_pid=$(PID) 2>/dev/null || echo "ram_monitor skip"
 	@sudo insmod rr_scheduler.ko 2>/dev/null || echo "rr_scheduler skip"
 	# CẬP NHẬT: Thêm module booster
-	@sudo insmod C_scheduler_booster.ko 2>/dev/null || echo "C_scheduler_booster skip"
+	@sudo insmod scheduler_booster.ko 2>/dev/null || echo "scheduler_booster skip"
 	@echo "✓ Modules loaded"
 
 # Target 'uninstall': Gỡ tất cả các module khỏi kernel
@@ -37,7 +37,7 @@ uninstall:
 	@sudo rmmod ram_monitor 2>/dev/null || true
 	@sudo rmmod rr_scheduler 2>/dev/null || true
 	# CẬP NHẬT: Gỡ module booster
-	@sudo rmmod C_scheduler_booster 2>/dev/null || true
+	@sudo rmmod scheduler_booster 2>/dev/null || true
 	@echo "✓ Modules unloaded"
 
 # Target 'status': Kiểm tra xem module đã được nạp chưa

@@ -18,7 +18,9 @@ static struct task_struct *monitor_thread;
 static bool running = false;
 
 // Thread tracking structure
-struct thread_info {
+// SỬA LỖI: Đổi tên struct 'thread_info' thành 'rr_thread_info'
+// để tránh xung đột với struct 'thread_info' của kernel.
+struct rr_thread_info {
     pid_t pid;
     unsigned long exec_time;      // Total execution time
     unsigned long wait_time;      // Total wait time
@@ -27,7 +29,8 @@ struct thread_info {
     bool active;
 };
 
-static struct thread_info threads[MAX_THREADS];
+// SỬA LỖI: Sử dụng tên struct mới
+static struct rr_thread_info threads[MAX_THREADS];
 static int thread_count = 0;
 static DEFINE_SPINLOCK(thread_lock);
 
